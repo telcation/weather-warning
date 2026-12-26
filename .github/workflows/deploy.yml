@@ -1,34 +1,40 @@
 name: Deploy weather-warning-app
 
+# VPS の鍵は command="/usr/local/sbin/vps-deploy-gate weather",restrict で制限している。
+# 送るのは "deploy" の一言だけ。VPS の /usr/local/sbin/weather-warning-deploy が
+# GitHub の main を取ってきて、依存関係を更新し、再起動・確認する。
+
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-weather-warning
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: SSH 鍵を準備
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$VPS_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
-      - name: Deploy by SSH
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            set -e
-            APP_DIR=/var/www/weather-warning
-            if [ ! -d "$APP_DIR/.git" ]; then
-              sudo mkdir -p "$APP_DIR"
-              sudo chown -R $USER:$USER "$APP_DIR"
-              git clone https://github.com/${{ github.repository }}.git "$APP_DIR"
-            fi
-            cd "$APP_DIR"
-            git fetch origin main
-            git reset --hard origin/main
-            chmod +x scripts/install_server.sh
-            ./scripts/install_server.sh
-            # sudo chown -R www-data:www-data "$APP_DIR"
-            sudo systemctl restart weather-warning.service
-            sudo systemctl restart weather-warning-fetch.timer || true
+      - name: VPS で反映して再起動
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            "user@${VPS_HOST}" deploy
+
+      - name: 後片付け
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
